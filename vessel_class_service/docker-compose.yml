@@ -1,0 +1,22 @@
+services:
+  vessel-class-service:
+    build: .
+    image: vessel-class-service:local
+    container_name: vessel-class-service
+    env_file:
+      - .env
+      - secrets/providers.env
+    user: "${HOST_UID}:${HOST_GID}"
+    ports:
+      - "${PORT:-8088}:8088"
+    volumes:
+      - ${AIS_INPUT_ROOT}:/ais:ro
+      - ${OUTPUT_ROOT}:/output
+      - ./secrets:/app/secrets:ro
+      - ./config:/app/config:ro
+    environment:
+      AIS_INPUT_ROOT: /ais
+      OUTPUT_ROOT: /output
+      AIS_POLL_SECS: ${AIS_POLL_SECS:-60}
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8088"]
+    restart: unless-stopped

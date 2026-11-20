@@ -1,0 +1,15 @@
+{
+  "version": "v1",
+  "map": {
+    "0": { "vessel_class": "Tongkang", "vessel_class_key": "tongkang" },
+    "2": { "vessel_class": "Nelayan", "vessel_class_key": "nelayan" },
+    "3": { "vessel_class": "Tongkang", "vessel_class_key": "tongkang" },
+    "4": { "vessel_class": "Ferry", "vessel_class_key": "ferry" },
+    "5": { "vessel_class": "Tongkang", "vessel_class_key": "tongkang" },
+    "6": { "vessel_class": "Ferry", "vessel_class_key": "ferry" },
+    "7": { "vessel_class": "Kapal Besar", "vessel_class_key": "kapal_besar" },
+    "8": { "vessel_class": "Kapal Besar", "vessel_class_key": "kapal_besar" },
+    "9": { "vessel_class": "Nelayan", "vessel_class_key": "nelayan" }
+  },
+  "exclude": [1]
+}

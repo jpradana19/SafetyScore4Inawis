@@ -1,0 +1,14 @@
+# Fast local image using host `cargo build --release` output (no rustc inside Docker).
+# Usage:
+#   cargo build --release
+#   docker build -f Dockerfile.prebuilt -t vessel-safety-worker:local .
+FROM debian:bookworm-slim
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates libssl3 \
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd -g 1001 app \
+    && useradd -u 1001 -g app -m app
+COPY deploy/vessel_safety_worker /usr/local/bin/vessel_safety_worker
+COPY config /usr/local/share/vessel_safety/config
+USER 1001:1001
+ENTRYPOINT ["/usr/local/bin/vessel_safety_worker"]

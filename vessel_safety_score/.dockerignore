@@ -1,0 +1,6 @@
+target
+.git
+*.md
+.env
+logit_models.pkl
+model.ipynb

@@ -1,0 +1,19 @@
+# Secrets
+.env
+**/secrets/providers.env
+*.pem
+
+# Build / venv
+**/target/
+**/.venv/
+**/venv/
+__pycache__/
+.ipynb_checkpoints/
+
+# Binary deploy
+vessel_safety_score/deploy/
+
+# Misc
+*.tmp
+*.db
+.pytest_cache/

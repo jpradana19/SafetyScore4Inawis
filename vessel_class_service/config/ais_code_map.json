@@ -1,0 +1,42 @@
+{
+  "version": "v1",
+  "ship_type_0_9": {
+    "2": "nelayan",
+    "9": "nelayan",
+    "3": "tongkang",
+    "5": "tongkang",
+    "6": "ferry",
+    "4": "ferry",
+    "7": "kapal_besar",
+    "8": "kapal_besar"
+  },
+  "exclude_0_9": [1],
+  "continue_cascade_0_9": [0],
+  "ship_type_0_99": {
+    "30": "nelayan",
+    "36": "nelayan",
+    "37": "nelayan",
+    "31": "tongkang",
+    "32": "tongkang",
+    "ranges": [
+      {"lo": 50, "hi": 59, "key": "tongkang"},
+      {"lo": 60, "hi": 69, "key": "ferry"},
+      {"lo": 40, "hi": 49, "key": "ferry"},
+      {"lo": 70, "hi": 79, "key": "kapal_besar"},
+      {"lo": 80, "hi": 89, "key": "kapal_besar"}
+    ]
+  },
+  "waykite_category": {
+    "fishing": "nelayan",
+    "passenger": "ferry",
+    "cargo": "kapal_besar",
+    "tanker": "kapal_besar",
+    "service": "tongkang"
+  },
+  "labels": {
+    "nelayan": "Nelayan",
+    "tongkang": "Tongkang",
+    "ferry": "Ferry",
+    "kapal_besar": "Kapal Besar"
+  }
+}

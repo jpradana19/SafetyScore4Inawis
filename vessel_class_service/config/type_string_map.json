@@ -1,0 +1,12 @@
+{
+  "version": "v1",
+  "rules": [
+    {"key": "nelayan", "keywords": ["fish", "fishing", "trawler", "seiner"]},
+    {"key": "nelayan", "keywords": ["yacht", "pleasure", "sailing"]},
+    {"key": "ferry", "keywords": ["ferry", "passenger", "ro-ro passenger", "cruise"]},
+    {"key": "ferry", "keywords": ["high speed", "hsc", "catamaran passenger"]},
+    {"key": "tongkang", "keywords": ["tug", "barge", "pontoon", "dredger", "supply", "offshore", "special"]},
+    {"key": "kapal_besar", "keywords": ["cargo", "bulk", "container", "general cargo", "vehicle carrier"]},
+    {"key": "kapal_besar", "keywords": ["tanker", "lng", "lpg", "chemical", "oil"]}
+  ]
+}
