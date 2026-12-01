@@ -210,7 +210,120 @@ pub fn atmos_bracket(atmos_time: &[f64], t: f64) -> Option<(usize, usize, f64)> 
     Some((i0, i1, a))
 }
 
+/// Monotonic direction of a 1D coordinate axis.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AxisOrientation {
+    Ascending,
+    Descending,
+}
+
+impl AxisOrientation {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Ascending => "ascending",
+            Self::Descending => "descending",
+        }
+    }
+}
+
+/// Detect strictly monotonic orientation. Fails hard on short/flat/NaN/non-monotonic axes.
+pub fn axis_orientation(coords: &[f64]) -> Result<AxisOrientation> {
+    if coords.len() < 2 {
+        bail!("coordinate axis length {} < 2", coords.len());
+    }
+    if coords.iter().any(|c| !c.is_finite()) {
+        bail!("coordinate axis contains non-finite values");
+    }
+    let first = coords[0];
+    let last = *coords.last().unwrap();
+    let span = last - first;
+    if span.abs() < 1e-12 {
+        bail!("coordinate axis span ~0 (first={first}, last={last})");
+    }
+    let ascending = span > 0.0;
+    for w in coords.windows(2) {
+        let d = w[1] - w[0];
+        if d.abs() < 1e-15 {
+            bail!("coordinate axis has duplicate consecutive values");
+        }
+        if ascending && d <= 0.0 {
+            bail!("coordinate axis claimed ascending but is non-monotonic");
+        }
+        if !ascending && d >= 0.0 {
+            bail!("coordinate axis claimed descending but is non-monotonic");
+        }
+    }
+    Ok(if ascending {
+        AxisOrientation::Ascending
+    } else {
+        AxisOrientation::Descending
+    })
+}
+
+/// Bracket `x` on a monotonic axis.
+///
+/// Returns `(i0, t)` where the sample uses array neighbors `(i0, i0+1)` and
+/// `coord ≈ (1-t)*coords[i0] + t*coords[i0+1]`. Valid for ascending **and**
+/// descending axes. Values outside the domain clamp to the nearer edge.
+pub fn bracket_1d(coords: &[f64], x: f64) -> Result<(usize, f64)> {
+    let orient = axis_orientation(coords)?;
+    let n = coords.len();
+    debug_assert!(n >= 2);
+
+    // Outside domain → clamp to edge pair.
+    let (lo, hi) = match orient {
+        AxisOrientation::Ascending => (coords[0], coords[n - 1]),
+        AxisOrientation::Descending => (coords[n - 1], coords[0]),
+    };
+    if x <= lo {
+        return Ok(match orient {
+            AxisOrientation::Ascending => (0, 0.0),
+            AxisOrientation::Descending => (n - 2, 1.0),
+        });
+    }
+    if x >= hi {
+        return Ok(match orient {
+            AxisOrientation::Ascending => (n - 2, 1.0),
+            AxisOrientation::Descending => (0, 0.0),
+        });
+    }
+
+    // Binary search with orientation-aware ordering. On an exact hit, prefer the
+    // pair that starts at the hit (`i0=hit, t=0`) when possible so identity
+    // regrids stay node-aligned.
+    let found = match orient {
+        AxisOrientation::Ascending => {
+            coords.binary_search_by(|c| c.partial_cmp(&x).unwrap_or(std::cmp::Ordering::Equal))
+        }
+        AxisOrientation::Descending => {
+            coords.binary_search_by(|c| x.partial_cmp(c).unwrap_or(std::cmp::Ordering::Equal))
+        }
+    };
+
+    let (i0, t) = match found {
+        Ok(i) if i < n - 1 => (i, 0.0),
+        Ok(i) => (i - 1, 1.0), // exact hit on last node
+        Err(0) => (0, 0.0),
+        Err(i) if i >= n => (n - 2, 1.0),
+        Err(i_hi) => {
+            let i0 = i_hi - 1;
+            let den = coords[i0 + 1] - coords[i0];
+            let t = if den.abs() < 1e-15 {
+                0.0
+            } else {
+                ((x - coords[i0]) / den).clamp(0.0, 1.0)
+            };
+            (i0, t)
+        }
+    };
+    Ok((i0, t))
+}
+
 /// Precomputed bilinear weights from source (atmos) grid → dest (wave) points.
+///
+/// Invariant: sample uses array neighbors `(i0, i0+1)` / `(j0, j0+1)` with
+/// `wy`/`wx` the weight toward the `+1` index. Works for ascending or descending
+/// source axes.
 #[derive(Clone)]
 pub struct RegridMap {
     pub i0: Vec<usize>,
@@ -219,82 +332,58 @@ pub struct RegridMap {
     pub wx: Vec<f32>,
     pub nlat_dst: usize,
     pub nlon_dst: usize,
+    pub src_lat_orient: AxisOrientation,
+    pub src_lon_orient: AxisOrientation,
 }
 
 impl RegridMap {
-    pub fn build(src_lat: &[f64], src_lon: &[f64], dst_lat: &[f64], dst_lon: &[f64]) -> Self {
+    pub fn build(src_lat: &[f64], src_lon: &[f64], dst_lat: &[f64], dst_lon: &[f64]) -> Result<Self> {
+        let src_lat_orient = axis_orientation(src_lat).context("src_lat orientation")?;
+        let src_lon_orient = axis_orientation(src_lon).context("src_lon orientation")?;
+
         let nlat_dst = dst_lat.len();
         let nlon_dst = dst_lon.len();
+        if nlat_dst == 0 || nlon_dst == 0 {
+            bail!("destination grid is empty ({nlat_dst}x{nlon_dst})");
+        }
         let n = nlat_dst * nlon_dst;
         let mut i0 = vec![0usize; n];
         let mut j0 = vec![0usize; n];
         let mut wy = vec![0f32; n];
         let mut wx = vec![0f32; n];
 
-        let src_nlat = src_lat.len();
-        let src_nlon = src_lon.len();
+        // Precompute lat brackets once per row.
+        let mut lat_brackets = Vec::with_capacity(nlat_dst);
+        for &y in dst_lat {
+            lat_brackets.push(bracket_1d(src_lat, y).with_context(|| format!("bracket lat y={y}"))?);
+        }
+        let mut lon_brackets = Vec::with_capacity(nlon_dst);
+        for &x in dst_lon {
+            lon_brackets.push(bracket_1d(src_lon, x).with_context(|| format!("bracket lon x={x}"))?);
+        }
 
-        for (iy, &y) in dst_lat.iter().enumerate() {
-            let ii = locate(src_lat, y);
-            let (ia, ib, ty) = if src_nlat < 2 {
-                (0, 0, 0.0)
-            } else if ii == 0 {
-                (0, 1, 0.0)
-            } else if ii >= src_nlat {
-                (src_nlat - 2, src_nlat - 1, 1.0)
-            } else {
-                let a = ii - 1;
-                let b = ii;
-                let den = src_lat[b] - src_lat[a];
-                let t = if den.abs() < 1e-12 {
-                    0.0
-                } else {
-                    ((y - src_lat[a]) / den).clamp(0.0, 1.0)
-                };
-                (a, b, t)
-            };
-            for (ix, &x) in dst_lon.iter().enumerate() {
-                let jj = locate(src_lon, x);
-                let (ja, jb, tx) = if src_nlon < 2 {
-                    (0, 0, 0.0)
-                } else if jj == 0 {
-                    (0, 1, 0.0)
-                } else if jj >= src_nlon {
-                    (src_nlon - 2, src_nlon - 1, 1.0)
-                } else {
-                    let a = jj - 1;
-                    let b = jj;
-                    let den = src_lon[b] - src_lon[a];
-                    let t = if den.abs() < 1e-12 {
-                        0.0
-                    } else {
-                        ((x - src_lon[a]) / den).clamp(0.0, 1.0)
-                    };
-                    (a, b, t)
-                };
+        for iy in 0..nlat_dst {
+            let (ia, ty) = lat_brackets[iy];
+            for ix in 0..nlon_dst {
+                let (ja, tx) = lon_brackets[ix];
                 let k = iy * nlon_dst + ix;
                 i0[k] = ia;
                 j0[k] = ja;
-                // store i1-i0 implicitly as +1 when ia!= last; we use ia and ia+1 if ia < nlat-1
-                // Pack: i0, and wy for weight toward i0+1 (ib)
-                let _ = ib;
-                let _ = jb;
                 wy[k] = ty as f32;
                 wx[k] = tx as f32;
-                // Ensure i0/j0 allow +1
-                i0[k] = ia.min(src_nlat.saturating_sub(2));
-                j0[k] = ja.min(src_nlon.saturating_sub(2));
             }
         }
 
-        Self {
+        Ok(Self {
             i0,
             j0,
             wy,
             wx,
             nlat_dst,
             nlon_dst,
-        }
+            src_lat_orient,
+            src_lon_orient,
+        })
     }
 
     pub fn apply(&self, src: &Array2<f32>) -> Array2<f32> {
@@ -305,8 +394,8 @@ impl RegridMap {
                 let k = iy * self.nlon_dst + ix;
                 let ia = self.i0[k];
                 let ja = self.j0[k];
-                let ib = (ia + 1).min(nsy - 1);
-                let jb = (ja + 1).min(nsx - 1);
+                let ib = (ia + 1).min(nsy.saturating_sub(1));
+                let jb = (ja + 1).min(nsx.saturating_sub(1));
                 let ty = self.wy[k] as f64;
                 let tx = self.wx[k] as f64;
                 let v00 = src[[ia, ja]];
@@ -340,10 +429,201 @@ impl RegridMap {
     }
 }
 
-/// First index where coords[i] >= x (or len if all smaller). Assumes ascending.
-fn locate(coords: &[f64], x: f64) -> usize {
-    match coords.binary_search_by(|c| c.partial_cmp(&x).unwrap_or(std::cmp::Ordering::Equal)) {
-        Ok(i) => i,
-        Err(i) => i,
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ndarray::Array2;
+
+    fn linspace(start: f64, stop: f64, n: usize) -> Vec<f64> {
+        if n == 1 {
+            return vec![start];
+        }
+        let step = (stop - start) / (n as f64 - 1.0);
+        (0..n).map(|i| start + step * i as f64).collect()
+    }
+
+    #[test]
+    fn orientation_ascending_descending_and_errors() {
+        assert_eq!(
+            axis_orientation(&[1.0, 2.0, 3.0]).unwrap(),
+            AxisOrientation::Ascending
+        );
+        assert_eq!(
+            axis_orientation(&[3.0, 2.0, 1.0]).unwrap(),
+            AxisOrientation::Descending
+        );
+        assert!(axis_orientation(&[1.0]).is_err());
+        assert!(axis_orientation(&[1.0, 1.0]).is_err());
+        assert!(axis_orientation(&[1.0, 3.0, 2.0]).is_err());
+        assert!(axis_orientation(&[3.0, 1.0, 2.0]).is_err());
+        assert!(axis_orientation(&[1.0, f64::NAN, 3.0]).is_err());
+    }
+
+    #[test]
+    fn bracket_ascending_and_descending() {
+        let asc = linspace(-15.0, 15.0, 31); // step 1
+        let (i0, t) = bracket_1d(&asc, 0.0).unwrap();
+        assert_eq!(i0, 15);
+        assert!((t - 0.0).abs() < 1e-12);
+        let (i0, t) = bracket_1d(&asc, 0.25).unwrap();
+        assert_eq!(i0, 15);
+        assert!((t - 0.25).abs() < 1e-12);
+
+        let desc: Vec<f64> = asc.iter().rev().copied().collect();
+        let (i0, t) = bracket_1d(&desc, 0.0).unwrap();
+        // desc[15] == 0.0
+        assert!(((1.0 - t) * desc[i0] + t * desc[i0 + 1] - 0.0).abs() < 1e-12);
+        let (i0, t) = bracket_1d(&desc, -5.0).unwrap();
+        assert!(((1.0 - t) * desc[i0] + t * desc[i0 + 1] + 5.0).abs() < 1e-12);
+        let (i0, t) = bracket_1d(&desc, 5.0).unwrap();
+        assert!(((1.0 - t) * desc[i0] + t * desc[i0 + 1] - 5.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn bracket_clamps_outside_domain() {
+        let asc = vec![0.0, 1.0, 2.0];
+        assert_eq!(bracket_1d(&asc, -10.0).unwrap(), (0, 0.0));
+        assert_eq!(bracket_1d(&asc, 10.0).unwrap(), (1, 1.0));
+
+        let desc = vec![2.0, 1.0, 0.0];
+        assert_eq!(bracket_1d(&desc, -10.0).unwrap(), (1, 1.0)); // south/low edge at last
+        assert_eq!(bracket_1d(&desc, 10.0).unwrap(), (0, 0.0)); // high edge at first
+    }
+
+    #[test]
+    fn regrid_ascending_identity() {
+        let lat = linspace(-2.0, 2.0, 5);
+        let lon = linspace(100.0, 104.0, 5);
+        let map = RegridMap::build(&lat, &lon, &lat, &lon).unwrap();
+        let mut src = Array2::<f32>::zeros((5, 5));
+        for i in 0..5 {
+            for j in 0..5 {
+                src[[i, j]] = (i * 10 + j) as f32;
+            }
+        }
+        let out = map.apply(&src);
+        for i in 0..5 {
+            for j in 0..5 {
+                assert!(
+                    (out[[i, j]] - src[[i, j]]).abs() < 1e-4,
+                    "identity fail at {i},{j}: {} vs {}",
+                    out[[i, j]],
+                    src[[i, j]]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn regrid_descending_lat_linear_field_no_equator_seam() {
+        // OFS-like: lat descending, lon ascending.
+        let src_lat = linspace(25.0, -25.0, 101); // step 0.5
+        let src_lon = linspace(70.0, 165.0, 96);
+        let dst_lat = linspace(-15.0, 15.0, 61); // step 0.5, includes 0
+        let dst_lon = linspace(90.0, 145.0, 56);
+
+        let map = RegridMap::build(&src_lat, &src_lon, &dst_lat, &dst_lon).unwrap();
+        assert_eq!(map.src_lat_orient, AxisOrientation::Descending);
+        assert_eq!(map.src_lon_orient, AxisOrientation::Ascending);
+
+        // Field f(lat,lon) = lat on source grid.
+        let mut src = Array2::<f32>::zeros((src_lat.len(), src_lon.len()));
+        for (i, &y) in src_lat.iter().enumerate() {
+            for j in 0..src_lon.len() {
+                src[[i, j]] = y as f32;
+            }
+        }
+        let out = map.apply(&src);
+
+        // Values should match destination lat; no fake equator jump.
+        let eq = dst_lat
+            .iter()
+            .position(|&y| (y - 0.0).abs() < 1e-9)
+            .expect("dst includes equator");
+        for (i, &y) in dst_lat.iter().enumerate() {
+            for j in 0..dst_lon.len() {
+                let got = out[[i, j]];
+                assert!(
+                    (got as f64 - y).abs() < 1e-3,
+                    "linear lat field mismatch at lat={y}: got {got}"
+                );
+            }
+        }
+        // Neighbor jump across equator must be ~dst step, not a hemisphere flip.
+        let jump: Vec<f32> = (0..dst_lon.len())
+            .map(|j| (out[[eq, j]] - out[[eq - 1, j]]).abs())
+            .collect();
+        let median = {
+            let mut v = jump;
+            v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            v[v.len() / 2]
+        };
+        let step = (dst_lat[eq] - dst_lat[eq - 1]).abs() as f32;
+        assert!(
+            median < step * 2.0 + 1e-3,
+            "equator seam detected: median |Δ|={median}, expected ~{step}"
+        );
+    }
+
+    #[test]
+    fn regrid_constant_field() {
+        let src_lat = linspace(10.0, -10.0, 21);
+        let src_lon = linspace(90.0, 110.0, 21);
+        let dst_lat = linspace(-5.0, 5.0, 11);
+        let dst_lon = linspace(95.0, 105.0, 11);
+        let map = RegridMap::build(&src_lat, &src_lon, &dst_lat, &dst_lon).unwrap();
+        let src = Array2::<f32>::from_elem((src_lat.len(), src_lon.len()), 7.5);
+        let out = map.apply(&src);
+        for v in out.iter() {
+            assert!((v - 7.5).abs() < 1e-5, "got {v}");
+        }
+    }
+
+    #[test]
+    fn regrid_rejects_non_monotonic() {
+        let bad_lat = vec![1.0, 2.0, 1.5];
+        let lon = vec![90.0, 91.0, 92.0];
+        let dst_lat = vec![1.2];
+        let dst_lon = vec![90.5];
+        assert!(RegridMap::build(&bad_lat, &lon, &dst_lat, &dst_lon).is_err());
+    }
+
+    #[test]
+    fn regrid_lon_descending() {
+        let src_lat = linspace(-5.0, 5.0, 11);
+        let src_lon = linspace(110.0, 90.0, 21); // descending lon
+        let dst_lat = linspace(-2.0, 2.0, 5);
+        let dst_lon = linspace(95.0, 105.0, 5);
+        let map = RegridMap::build(&src_lat, &src_lon, &dst_lat, &dst_lon).unwrap();
+        assert_eq!(map.src_lon_orient, AxisOrientation::Descending);
+
+        let mut src = Array2::<f32>::zeros((src_lat.len(), src_lon.len()));
+        for i in 0..src_lat.len() {
+            for (j, &x) in src_lon.iter().enumerate() {
+                src[[i, j]] = x as f32;
+            }
+        }
+        let out = map.apply(&src);
+        for j in 0..dst_lon.len() {
+            let got = out[[2, j]]; // mid lat
+            assert!(
+                (got as f64 - dst_lon[j]).abs() < 1e-3,
+                "lon field mismatch: got {got} want {}",
+                dst_lon[j]
+            );
+        }
+    }
+
+    #[test]
+    fn descending_lat_brackets_match_target() {
+        let src_lat = linspace(25.0, -25.0, 501); // 0.1° like OFS atmos
+        for &y in &[-15.0_f64, -5.0, -0.025, 0.0, 0.025, 5.0, 14.975] {
+            let (i0, t) = bracket_1d(&src_lat, y).unwrap();
+            let approx = (1.0 - t) * src_lat[i0] + t * src_lat[i0 + 1];
+            assert!(
+                (approx - y).abs() < 1e-9,
+                "y={y} mapped to {approx} (i0={i0}, t={t})"
+            );
+        }
     }
 }

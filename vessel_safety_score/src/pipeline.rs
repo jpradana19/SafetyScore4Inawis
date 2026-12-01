@@ -104,7 +104,15 @@ pub fn process_baserun(cli: &Cli, cfg: &AppConfig, baserun: &str) -> Result<()> 
         nlon
     );
 
-    let regrid = RegridMap::build(&atmos_lat, &atmos_lon, &lat, &lon);
+    let regrid = RegridMap::build(&atmos_lat, &atmos_lon, &lat, &lon)
+        .context("build atmos→wave RegridMap")?;
+    crate::log!(
+        "[vessel_safety] regrid src_lat={} src_lon={} dst={}x{}",
+        regrid.src_lat_orient.as_str(),
+        regrid.src_lon_orient.as_str(),
+        nlat,
+        nlon
+    );
     let ms_to_knot = cfg.coefs.ms_to_knot as f32;
     let hs_fill = read_hs_fill_f32(&wave_root);
 
