@@ -1,0 +1,15 @@
+# Fast local image using host `cargo build --release` output (no rustc inside Docker).
+# Usage:
+#   cargo build --release
+#   mkdir -p deploy && cp target/release/vessel_weather_risk_worker deploy/
+#   docker build -f Dockerfile.prebuilt -t vessel-weather-risk-worker:local .
+FROM debian:bookworm-slim
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates libssl3 \
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd -g 1001 app \
+    && useradd -u 1001 -g app -m app
+COPY deploy/vessel_weather_risk_worker /usr/local/bin/vessel_weather_risk_worker
+COPY config /usr/local/share/vessel_weather_risk/config
+USER 1001:1001
+ENTRYPOINT ["/usr/local/bin/vessel_weather_risk_worker"]

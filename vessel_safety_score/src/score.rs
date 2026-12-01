@@ -24,7 +24,13 @@ pub fn safety_score(coefs: &ClassCoefs, angin: f64, gelombang: f64, arus: f64) -
     (1.0 - p) * 100.0
 }
 
-fn score_one(coefs: &ClassCoefs, angin: &Array2<f32>, hs: &Array2<f32>, arus: &Array2<f32>, valid: &Array2<bool>) -> Array2<f32> {
+fn score_one(
+    coefs: &ClassCoefs,
+    angin: &Array2<f32>,
+    hs: &Array2<f32>,
+    arus: &Array2<f32>,
+    valid: &Array2<bool>,
+) -> Array2<f32> {
     let (nlat, nlon) = angin.dim();
     let mut out = Array2::<f32>::from_elem((nlat, nlon), f32::NAN);
     for i in 0..nlat {

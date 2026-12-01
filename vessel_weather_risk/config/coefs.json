@@ -1,0 +1,35 @@
+{
+  "version": "notebook-2024-02-09",
+  "wind_unit_convert": "m_s_to_knot_1.94384",
+  "ms_to_knot": 1.94384,
+  "classes": {
+    "nelayan": {
+      "label": "Nelayan",
+      "const": -7.2818,
+      "angin": 0.2851,
+      "gelombang": 2.9762,
+      "arus": 0.0425
+    },
+    "tongkang": {
+      "label": "Tongkang",
+      "const": -7.4916,
+      "angin": 0.2564,
+      "gelombang": 2.7330,
+      "arus": 0.0432
+    },
+    "ferry": {
+      "label": "Ferry",
+      "const": -8.5064,
+      "angin": 0.2840,
+      "gelombang": 2.1571,
+      "arus": 0.0320
+    },
+    "kapal_besar": {
+      "label": "Kapal Besar",
+      "const": -7.4801,
+      "angin": 0.1453,
+      "gelombang": 1.1492,
+      "arus": 0.0284
+    }
+  }
+}

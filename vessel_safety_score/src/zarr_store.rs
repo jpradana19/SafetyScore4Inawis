@@ -21,13 +21,9 @@ pub fn zpath(name: &str) -> String {
 fn squeeze_to_2d(arr: ArrayD<f32>) -> Result<Array2<f32>> {
     let shape = arr.shape().to_vec();
     match shape.len() {
-        2 => arr
-            .into_dimensionality::<ndarray::Ix2>()
-            .context("cast 2D"),
+        2 => arr.into_dimensionality::<ndarray::Ix2>().context("cast 2D"),
         3 if shape[0] == 1 => Ok(arr.into_shape_with_order((shape[1], shape[2]))?),
-        4 if shape[0] == 1 && shape[1] == 1 => {
-            Ok(arr.into_shape_with_order((shape[2], shape[3]))?)
-        }
+        4 if shape[0] == 1 && shape[1] == 1 => Ok(arr.into_shape_with_order((shape[2], shape[3]))?),
         _ => bail!("expected squeezable 2D array, got shape {shape:?}"),
     }
 }
@@ -37,8 +33,7 @@ fn to_f32_array(data: ArrayD<f64>) -> ArrayD<f32> {
 }
 
 pub fn read_coord_f64(store: &Arc<FilesystemStore>, name: &str) -> Result<Vec<f64>> {
-    let arr = Array::open(store.clone(), &zpath(name))
-        .with_context(|| format!("open /{name}"))?;
+    let arr = Array::open(store.clone(), &zpath(name)).with_context(|| format!("open /{name}"))?;
     let subset = arr.subset_all();
     if let Ok(data) = arr.retrieve_array_subset_ndarray::<f64>(&subset) {
         return Ok(data.iter().copied().collect());
@@ -75,14 +70,16 @@ pub fn atmos_time_to_unix_hours(raw: &[f64], units: &str, wave_t0: f64) -> Resul
         let date = rest.trim().split('t').next().unwrap_or(rest).trim();
         // YYYY-MM-DD or YYYY-MM-DD HH:MM:SS
         let naive = if date.len() >= 19 {
-            chrono::NaiveDateTime::parse_from_str(&date[..19], "%Y-%m-%d %H:%M:%S")
-                .or_else(|_| chrono::NaiveDateTime::parse_from_str(&date[..19], "%Y-%m-%dT%H:%M:%S"))
+            chrono::NaiveDateTime::parse_from_str(&date[..19], "%Y-%m-%d %H:%M:%S").or_else(|_| {
+                chrono::NaiveDateTime::parse_from_str(&date[..19], "%Y-%m-%dT%H:%M:%S")
+            })
         } else {
             chrono::NaiveDate::parse_from_str(&date[..10], "%Y-%m-%d")
                 .map(|d| d.and_hms_opt(0, 0, 0).unwrap())
         };
         if let Ok(ndt) = naive {
-            let epoch = chrono::DateTime::<chrono::Utc>::from_naive_utc_and_offset(ndt, chrono::Utc);
+            let epoch =
+                chrono::DateTime::<chrono::Utc>::from_naive_utc_and_offset(ndt, chrono::Utc);
             let base = epoch.timestamp() as f64 / 3600.0;
             return Ok(raw.iter().map(|h| base + *h).collect());
         }
@@ -107,11 +104,8 @@ pub fn read_wave_slice_2d(
     if time_index >= shape[0] {
         bail!("time_index {time_index} out of range for {var}");
     }
-    let subset = ArraySubset::new_with_ranges(&[
-        time_index..(time_index + 1),
-        0..shape[1],
-        0..shape[2],
-    ]);
+    let subset =
+        ArraySubset::new_with_ranges(&[time_index..(time_index + 1), 0..shape[1], 0..shape[2]]);
     let data = arr
         .retrieve_array_subset_ndarray::<f32>(&subset)
         .with_context(|| format!("read {var} time={time_index}"))?;
@@ -337,7 +331,12 @@ pub struct RegridMap {
 }
 
 impl RegridMap {
-    pub fn build(src_lat: &[f64], src_lon: &[f64], dst_lat: &[f64], dst_lon: &[f64]) -> Result<Self> {
+    pub fn build(
+        src_lat: &[f64],
+        src_lon: &[f64],
+        dst_lat: &[f64],
+        dst_lon: &[f64],
+    ) -> Result<Self> {
         let src_lat_orient = axis_orientation(src_lat).context("src_lat orientation")?;
         let src_lon_orient = axis_orientation(src_lon).context("src_lon orientation")?;
 
@@ -355,11 +354,13 @@ impl RegridMap {
         // Precompute lat brackets once per row.
         let mut lat_brackets = Vec::with_capacity(nlat_dst);
         for &y in dst_lat {
-            lat_brackets.push(bracket_1d(src_lat, y).with_context(|| format!("bracket lat y={y}"))?);
+            lat_brackets
+                .push(bracket_1d(src_lat, y).with_context(|| format!("bracket lat y={y}"))?);
         }
         let mut lon_brackets = Vec::with_capacity(nlon_dst);
         for &x in dst_lon {
-            lon_brackets.push(bracket_1d(src_lon, x).with_context(|| format!("bracket lon x={x}"))?);
+            lon_brackets
+                .push(bracket_1d(src_lon, x).with_context(|| format!("bracket lon x={x}"))?);
         }
 
         for iy in 0..nlat_dst {

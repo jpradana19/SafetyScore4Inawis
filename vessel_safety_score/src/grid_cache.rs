@@ -174,7 +174,13 @@ fn write_coord_i32(store: &Arc<FilesystemStore>, name: &str, data: &[i32]) -> Re
 }
 
 /// Bilinear sample helper for join API consumers (also used in tests).
-pub fn sample_bilinear(grid: &Array2<f32>, lat: &[f64], lon: &[f64], y: f64, x: f64) -> Option<f32> {
+pub fn sample_bilinear(
+    grid: &Array2<f32>,
+    lat: &[f64],
+    lon: &[f64],
+    y: f64,
+    x: f64,
+) -> Option<f32> {
     let nlat = lat.len();
     let nlon = lon.len();
     if nlat < 2 || nlon < 2 {

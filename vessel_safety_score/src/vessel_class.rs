@@ -83,9 +83,8 @@ impl VesselClassMap {
             let code: i32 = k
                 .parse()
                 .with_context(|| format!("invalid ship_type key `{k}`"))?;
-            let key = VesselClassKey::from_key(&v.vessel_class_key).with_context(|| {
-                format!("unknown vessel_class_key `{}`", v.vessel_class_key)
-            })?;
+            let key = VesselClassKey::from_key(&v.vessel_class_key)
+                .with_context(|| format!("unknown vessel_class_key `{}`", v.vessel_class_key))?;
             map.insert(
                 code,
                 VesselClass {

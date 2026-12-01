@@ -34,8 +34,8 @@ pub struct CoefsConfig {
 
 impl CoefsConfig {
     pub fn load(path: &Path) -> Result<Self> {
-        let text = fs::read_to_string(path)
-            .with_context(|| format!("read coefs {}", path.display()))?;
+        let text =
+            fs::read_to_string(path).with_context(|| format!("read coefs {}", path.display()))?;
         serde_json::from_str(&text).with_context(|| format!("parse coefs {}", path.display()))
     }
 

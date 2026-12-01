@@ -15,6 +15,10 @@ fn main() -> Result<()> {
         .with_context(|| format!("load config from {}", cli.config_dir.display()))?;
 
     if cli.dry_run {
+        vessel_safety_worker::baserun::assert_output_not_ancestor_of_input(
+            &cli.output_root,
+            &cli.input_root,
+        )?;
         let pending = vessel_safety_worker::baserun::baseruns_to_process(
             &cli.input_root,
             &cli.output_root,

@@ -1,0 +1,108 @@
+# Path host, output, dan interval: salin .env.example → .env (wajib, tidak di-commit).
+# Tiap worker punya Dockerfile sendiri. Keduanya membaca OFS yang sama dan menulis
+# ke subdirektori produk di bawah /data/raid0/zarr/, bukan ke parent itu sendiri.
+services:
+  ofs-lock-init:
+    image: debian:bookworm-slim
+    user: "0:0"
+    network_mode: "none"
+    volumes:
+      - ofs-lock:/locks
+    entrypoint: ["/bin/sh", "-c"]
+    command: ["chown ${HOST_UID}:${HOST_GID} /locks && chmod 770 /locks"]
+    restart: "no"
+
+  vessel-safety-worker:
+    build:
+      context: ./vessel_safety_score
+      dockerfile: Dockerfile.prebuilt
+    image: vessel-safety-worker:local
+    container_name: vessel-safety-worker
+    env_file:
+      - .env
+    network_mode: "none"
+    user: "${HOST_UID}:${HOST_GID}"
+    init: true
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "3"
+    volumes:
+      - ${OFS_INPUT_ROOT}:/input:ro
+      - ${SAFETY_OUTPUT_ROOT}:/output
+      - ofs-lock:/locks
+    working_dir: /usr/local/share/vessel_safety
+    depends_on:
+      ofs-lock-init:
+        condition: service_completed_successfully
+    command:
+      - --input-root
+      - /input
+      - --output-root
+      - /output
+      - --config-dir
+      - /usr/local/share/vessel_safety/config
+      - --interval-secs
+      - "${INTERVAL_SECS}"
+      - --retention
+      - "${RETENTION}"
+      - --io-lock
+      - /locks/ofs.lock
+    restart: unless-stopped
+
+  vessel-weather-risk-worker:
+    build:
+      context: ./vessel_weather_risk
+      dockerfile: Dockerfile.prebuilt
+    image: vessel-weather-risk-worker:local
+    container_name: vessel-weather-risk-worker
+    env_file:
+      - .env
+    network_mode: "none"
+    user: "${HOST_UID}:${HOST_GID}"
+    init: true
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "3"
+    volumes:
+      - ${OFS_INPUT_ROOT}:/input:ro
+      - ${WEATHER_RISK_OUTPUT_ROOT}:/output
+      - ofs-lock:/locks
+    working_dir: /usr/local/share/vessel_weather_risk
+    depends_on:
+      ofs-lock-init:
+        condition: service_completed_successfully
+    command:
+      - --input-root
+      - /input
+      - --output-root
+      - /output
+      - --config-dir
+      - /usr/local/share/vessel_weather_risk/config
+      - --interval-secs
+      - "${INTERVAL_SECS}"
+      - --retention
+      - "${RETENTION}"
+      - --io-lock
+      - /locks/ofs.lock
+    restart: unless-stopped
+
+volumes:
+  ofs-lock:

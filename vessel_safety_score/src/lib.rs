@@ -6,6 +6,7 @@ pub mod baserun;
 pub mod cli;
 pub mod coefs;
 pub mod grid_cache;
+pub mod io_lock;
 pub mod log;
 pub mod pipeline;
 pub mod publish;

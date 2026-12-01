@@ -3,6 +3,10 @@
 **/secrets/providers.env
 *.pem
 
+# Local research / notebooks (keep on disk, never push)
+notebooks/
+rnd/
+
 # Build / venv
 **/target/
 **/.venv/
@@ -11,7 +15,7 @@ __pycache__/
 .ipynb_checkpoints/
 
 # Binary deploy
-vessel_safety_score/deploy/
+**/deploy/
 
 # Misc
 *.tmp

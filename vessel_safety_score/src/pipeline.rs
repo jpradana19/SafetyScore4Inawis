@@ -11,12 +11,14 @@ use ndarray::Array2;
 use serde_json::json;
 
 use crate::baserun::{
-    atmos_zarr_path, baseruns_to_process, flow_zarr_path, is_baserun_id, is_output_complete,
-    read_baserun_metadata, read_hs_fill_f32, wave_zarr_path, BaserunMetadata,
+    assert_output_not_ancestor_of_input, atmos_zarr_path, baseruns_to_process, flow_zarr_path,
+    is_baserun_id, is_output_complete, read_baserun_metadata, read_hs_fill_f32, wave_zarr_path,
+    BaserunMetadata,
 };
 use crate::cli::Cli;
 use crate::coefs::CoefsConfig;
 use crate::grid_cache::SafetyScoreWriter;
+use crate::io_lock::IoLock;
 use crate::publish::{
     atomic_write_json_value, latest_dir, write_baserun_pointer, write_success_marker,
 };
@@ -39,8 +41,7 @@ pub fn process_baserun(cli: &Cli, cfg: &AppConfig, baserun: &str) -> Result<()> 
     let started = Instant::now();
     let baserun_dir = cli.input_root.join(baserun);
     let out_dir = cli.output_root.join(baserun);
-    fs::create_dir_all(&out_dir)
-        .with_context(|| format!("create_dir {}", out_dir.display()))?;
+    fs::create_dir_all(&out_dir).with_context(|| format!("create_dir {}", out_dir.display()))?;
 
     if is_output_complete(&cli.output_root, baserun) && cli.baserun.is_none() {
         crate::log!("[vessel_safety] skip baserun={baserun} already has _SUCCESS");
@@ -133,14 +134,7 @@ pub fn process_baserun(cli: &Cli, cfg: &AppConfig, baserun: &str) -> Result<()> 
     .clone();
 
     let writer = SafetyScoreWriter::create(
-        &out_dir,
-        ntime,
-        nlat,
-        nlon,
-        &out_times,
-        &lat,
-        &lon,
-        root_attrs,
+        &out_dir, ntime, nlat, nlon, &out_times, &lat, &lon, root_attrs,
     )?;
 
     // Cache last atmos bracket regrids
@@ -274,15 +268,7 @@ fn hours_to_rfc3339(hours: f64) -> String {
         .unwrap_or_else(|| format!("hours:{hours}"))
 }
 
-pub fn gc_old_outputs(
-    output_root: &Path,
-    keep: usize,
-    protect: &[String],
-) -> Result<Vec<String>> {
-    if keep == 0 {
-        anyhow::bail!("retention must be at least 1");
-    }
-    let protect_set: HashSet<&str> = protect.iter().map(|s| s.as_str()).collect();
+fn list_complete_output_ids(output_root: &Path) -> Result<Vec<String>> {
     let mut ids = Vec::new();
     if output_root.is_dir() {
         for entry in fs::read_dir(output_root)
@@ -300,6 +286,22 @@ pub fn gc_old_outputs(
         }
     }
     ids.sort();
+    Ok(ids)
+}
+
+fn gc_would_delete(output_root: &Path, keep: usize) -> Result<bool> {
+    if keep == 0 {
+        return Ok(false);
+    }
+    Ok(list_complete_output_ids(output_root)?.len() > keep)
+}
+
+pub fn gc_old_outputs(output_root: &Path, keep: usize, protect: &[String]) -> Result<Vec<String>> {
+    if keep == 0 {
+        anyhow::bail!("retention must be at least 1");
+    }
+    let protect_set: HashSet<&str> = protect.iter().map(|s| s.as_str()).collect();
+    let mut ids = list_complete_output_ids(output_root)?;
     let mut removed = Vec::new();
     while ids.len() > keep {
         let Some(pos) = ids.iter().position(|id| !protect_set.contains(id.as_str())) else {
@@ -307,8 +309,7 @@ pub fn gc_old_outputs(
         };
         let id = ids.remove(pos);
         let dir = output_root.join(&id);
-        fs::remove_dir_all(&dir)
-            .with_context(|| format!("GC remove {}", dir.display()))?;
+        fs::remove_dir_all(&dir).with_context(|| format!("GC remove {}", dir.display()))?;
         crate::log!("[vessel_safety] GC removed {}", dir.display());
         removed.push(id);
     }
@@ -316,6 +317,7 @@ pub fn gc_old_outputs(
 }
 
 pub fn run_once(cli: &Cli, cfg: &AppConfig) -> Result<()> {
+    assert_output_not_ancestor_of_input(&cli.output_root, &cli.input_root)?;
     fs::create_dir_all(&cli.output_root)?;
     fs::create_dir_all(latest_dir(&cli.output_root))?;
 
@@ -325,6 +327,13 @@ pub fn run_once(cli: &Cli, cfg: &AppConfig) -> Result<()> {
         cli.baserun.clone(),
         cli.retention,
     )?;
+    let gc_work = !cli.no_gc && gc_would_delete(&cli.output_root, cli.retention)?;
+    if pending.is_empty() && !gc_work {
+        crate::log!("[vessel_safety] IDLE — no pending OFS baserun");
+        return Ok(());
+    }
+
+    let _lock = IoLock::acquire(cli.io_lock.as_deref())?;
 
     let mut processed = Vec::new();
     if pending.is_empty() {
@@ -337,7 +346,91 @@ pub fn run_once(cli: &Cli, cfg: &AppConfig) -> Result<()> {
     }
 
     if !cli.no_gc {
-        let _ = gc_old_outputs(&cli.output_root, cli.retention, &processed)?;
+        gc_old_outputs(&cli.output_root, cli.retention, &processed)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::baserun::{SAFETY_SCORE_ZARR, SUCCESS_MARKER};
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static TEST_SEQ: AtomicU64 = AtomicU64::new(0);
+
+    fn temp_root() -> std::path::PathBuf {
+        let n = TEST_SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("vss_gc_{}_{n}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn write_complete(root: &Path, id: &str) {
+        let dir = root.join(id);
+        fs::create_dir_all(dir.join(SAFETY_SCORE_ZARR)).unwrap();
+        fs::write(dir.join(SUCCESS_MARKER), b"").unwrap();
+    }
+
+    fn write_incomplete(root: &Path, id: &str) {
+        let dir = root.join(id);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join(SUCCESS_MARKER), b"").unwrap();
+    }
+
+    #[test]
+    fn keep_newest_three_deletes_oldest() {
+        let root = temp_root();
+        write_complete(&root, "202611011200");
+        write_complete(&root, "202611021200");
+        write_complete(&root, "202611031200");
+        write_complete(&root, "202611041200");
+
+        let removed = gc_old_outputs(&root, 3, &[]).unwrap();
+        assert_eq!(removed, vec!["202611011200".to_string()]);
+        assert!(!root.join("202611011200").exists());
+        assert!(root.join("202611041200").is_dir());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn protect_blocks_delete_even_if_oldest() {
+        let root = temp_root();
+        write_complete(&root, "202611011200");
+        write_complete(&root, "202611021200");
+        write_complete(&root, "202611031200");
+        write_complete(&root, "202611041200");
+
+        let protect = vec!["202611011200".to_string()];
+        let removed = gc_old_outputs(&root, 3, &protect).unwrap();
+        assert_eq!(removed, vec!["202611021200".to_string()]);
+        assert!(root.join("202611011200").is_dir());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn incomplete_and_latest_are_not_deleted() {
+        let root = temp_root();
+        write_complete(&root, "202611011200");
+        write_complete(&root, "202611021200");
+        write_complete(&root, "202611031200");
+        write_complete(&root, "202611041200");
+        write_incomplete(&root, "202611051200");
+        fs::create_dir_all(root.join("latest")).unwrap();
+
+        let removed = gc_old_outputs(&root, 3, &[]).unwrap();
+        assert_eq!(removed, vec!["202611011200".to_string()]);
+        assert!(root.join("202611051200").is_dir());
+        assert!(root.join("latest").is_dir());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn keep_zero_errors() {
+        let root = temp_root();
+        let err = gc_old_outputs(&root, 0, &[]).unwrap_err();
+        assert!(err.to_string().contains("retention must be at least 1"));
+        let _ = fs::remove_dir_all(&root);
+    }
 }

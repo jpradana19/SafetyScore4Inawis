@@ -47,8 +47,8 @@ pub fn is_supported_wave_model(model: &str) -> bool {
 
 pub fn read_baserun_metadata(baserun_dir: &Path) -> Result<BaserunMetadata> {
     let meta_path = baserun_dir.join("metadata.json");
-    let text = fs::read_to_string(&meta_path)
-        .with_context(|| format!("read {}", meta_path.display()))?;
+    let text =
+        fs::read_to_string(&meta_path).with_context(|| format!("read {}", meta_path.display()))?;
     serde_json::from_str(&text).with_context(|| format!("parse {}", meta_path.display()))
 }
 
@@ -70,10 +70,9 @@ pub fn is_baserun_id(name: &str) -> bool {
 
 fn read_zarray_meta(var_dir: &Path) -> Result<(Vec<u64>, Vec<u64>)> {
     let zarray = var_dir.join(".zarray");
-    let txt = fs::read_to_string(&zarray)
-        .with_context(|| format!("read {}", zarray.display()))?;
-    let v: Value = serde_json::from_str(&txt)
-        .with_context(|| format!("parse {}", zarray.display()))?;
+    let txt = fs::read_to_string(&zarray).with_context(|| format!("read {}", zarray.display()))?;
+    let v: Value =
+        serde_json::from_str(&txt).with_context(|| format!("parse {}", zarray.display()))?;
     let shape = json_u64_array(v.get("shape"), "shape")?;
     let chunks = json_u64_array(v.get("chunks"), "chunks")?;
     Ok((shape, chunks))
@@ -156,8 +155,7 @@ pub fn discover_wave_grid_shape(wave_root: &Path) -> Result<WaveGridShape> {
     let (shape, _) = read_zarray_meta(&hs_dir).context("read hs .zarray")?;
     for var in &WAVE_INPUT_VARS[1..] {
         let dir = wave_var_dir(wave_root, var);
-        let (other, _) =
-            read_zarray_meta(&dir).with_context(|| format!("read {var} .zarray"))?;
+        let (other, _) = read_zarray_meta(&dir).with_context(|| format!("read {var} .zarray"))?;
         if other != shape {
             bail!(
                 "shape mismatch: hs {shape:?} vs {var} {other:?} under {}",
@@ -323,6 +321,48 @@ pub fn is_output_complete(output_root: &Path, baserun: &str) -> bool {
     dir.join(SUCCESS_MARKER).is_file() && dir.join(SAFETY_SCORE_ZARR).is_dir()
 }
 
+/// Refuse an output root that is the OFS input or a parent of it.
+///
+/// GC deletes direct children of `output_root`. An ancestor would let that
+/// delete reach input baseruns, for example `/data/raid0/zarr` over `ofs-latest`.
+pub fn assert_output_not_ancestor_of_input(output_root: &Path, input_root: &Path) -> Result<()> {
+    let output = canonicalize_root(output_root)
+        .with_context(|| format!("output_root {}", output_root.display()))?;
+    let input = input_root
+        .canonicalize()
+        .with_context(|| format!("input_root {}", input_root.display()))?;
+    if input.starts_with(&output) {
+        bail!(
+            "output_root {} must not be the input_root or its parent ({})",
+            output.display(),
+            input.display()
+        );
+    }
+    Ok(())
+}
+
+fn canonicalize_root(path: &Path) -> Result<PathBuf> {
+    if path.exists() {
+        return path
+            .canonicalize()
+            .with_context(|| format!("canonicalize {}", path.display()));
+    }
+    let name = path
+        .file_name()
+        .with_context(|| format!("output_root {} has no file name", path.display()))?;
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    if !parent.exists() {
+        bail!("output_root parent does not exist: {}", parent.display());
+    }
+    let parent_c = parent
+        .canonicalize()
+        .with_context(|| format!("canonicalize {}", parent.display()))?;
+    Ok(parent_c.join(name))
+}
+
 pub fn scan_complete_input_baseruns(input_root: &Path) -> Result<Vec<BaserunScan>> {
     let mut found = Vec::new();
     for entry in fs::read_dir(input_root)
@@ -430,5 +470,58 @@ mod tests {
     fn baserun_id_format() {
         assert!(is_baserun_id("202611181200"));
         assert!(!is_baserun_id("2026111812"));
+    }
+
+    fn temp_root(label: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "vss_guard_{label}_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn output_parent_of_input_is_rejected() {
+        let root = temp_root("parent");
+        let input = root.join("ofs-latest");
+        fs::create_dir_all(&input).unwrap();
+        let err = assert_output_not_ancestor_of_input(&root, &input).unwrap_err();
+        assert!(err.to_string().contains("must not be the input_root"));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn same_output_and_input_is_rejected() {
+        let root = temp_root("same");
+        let err = assert_output_not_ancestor_of_input(&root, &root).unwrap_err();
+        assert!(err.to_string().contains("must not be the input_root"));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn sibling_output_is_allowed() {
+        let root = temp_root("sibling");
+        let input = root.join("ofs-latest");
+        let output = root.join("inawisshipscore");
+        fs::create_dir_all(&input).unwrap();
+        fs::create_dir_all(&output).unwrap();
+        assert_output_not_ancestor_of_input(&output, &input).unwrap();
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn missing_output_dir_is_allowed_when_parent_exists() {
+        let root = temp_root("missing");
+        let input = root.join("ofs-latest");
+        fs::create_dir_all(&input).unwrap();
+        let output = root.join("inawisshipscore");
+        assert_output_not_ancestor_of_input(&output, &input).unwrap();
+        let _ = fs::remove_dir_all(&root);
     }
 }

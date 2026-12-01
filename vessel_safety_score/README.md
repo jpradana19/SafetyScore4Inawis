@@ -7,11 +7,11 @@ Spek: [`../rnd/vessel_safety_score_service_plan.md`](../rnd/vessel_safety_score_
 ## Output
 
 ```text
-inawisshipscore/<baserun>/safety_score.zarr/   # time×lat×lon × nelayan|tongkang|ferry|kapal_besar
-inawisshipscore/<baserun>/metadata.json
-inawisshipscore/<baserun>/_SUCCESS
-inawisshipscore/latest/baserun.txt
-inawisshipscore/latest/status.json
+/data/raid0/zarr/inawisshipscore/<baserun>/safety_score.zarr/   # time×lat×lon × nelayan|tongkang|ferry|kapal_besar
+/data/raid0/zarr/inawisshipscore/<baserun>/metadata.json
+/data/raid0/zarr/inawisshipscore/<baserun>/_SUCCESS
+/data/raid0/zarr/inawisshipscore/latest/baserun.txt
+/data/raid0/zarr/inawisshipscore/latest/status.json
 ```
 
 GeoJSON / AIS loop v1 **bukan** kontrak produk lagi (resolve kapal → `vessel_class_service`).
@@ -20,27 +20,23 @@ GeoJSON / AIS loop v1 **bukan** kontrak produk lagi (resolve kapal → `vessel_c
 
 ```bash
 cd /home/opn/apps/inawisibf/vessel_safety_score
-cp .env.example .env
 cargo build --release
 mkdir -p deploy && cp target/release/vessel_safety_worker deploy/
-docker compose build
 
-docker compose run --rm vessel-safety-worker \
-  --input-root /input \
-  --output-root /output \
-  --config-dir /usr/local/share/vessel_safety/config \
-  --baserun 202611190000 \
-  --once
-
-docker compose up -d   # INTERVAL_SECS=300
+cd /home/opn/apps/inawisibf
+cp .env.example .env
+docker compose build vessel-safety-worker
+docker compose up -d
 ```
+
+Compose root menjalankan worker ini bersama weather risk. Keduanya memakai `Dockerfile.prebuilt` masing-masing, input OFS yang sama (`:ro`), dan output terpisah. GC hanya menghapus baserun lengkap di dalam output root produk itu. `--io-lock /locks/ofs.lock` menahan decode dan GC supaya tidak berjalan bersamaan.
 
 Lokal:
 
 ```bash
 ./target/release/vessel_safety_worker \
   --input-root /data/raid0/zarr/ofs-latest \
-  --output-root /data/comp/apps_devel/inawisshipscore \
+  --output-root /data/raid0/zarr/inawisshipscore \
   --config-dir config \
   --baserun 202611190000 \
   --once

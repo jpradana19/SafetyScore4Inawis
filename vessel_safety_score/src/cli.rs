@@ -40,4 +40,9 @@ pub struct Cli {
     /// Poll interval in seconds. `0` = run once (same as `--once`). Compose uses 300.
     #[arg(long, default_value_t = 0)]
     pub interval_secs: u64,
+
+    /// Exclusive lock file held while a baserun is processed and while output GC runs.
+    /// Omit it for local runs with a single worker.
+    #[arg(long)]
+    pub io_lock: Option<PathBuf>,
 }
